@@ -1,0 +1,84 @@
+# Checks every push and pull request and verifies both the portable binary and installer build.
+# Tagged releases are built and published by release.yml.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Format, lint and test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo clippy --all-targets --locked --no-default-features -- -D warnings
+      - run: cargo test --locked
+      - run: cargo test --locked --no-default-features
+
+  build:
+    name: Build binary and installer
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Read crate version
+        id: meta
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Stage portable binary
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target\release\nexory-crosshair.exe" "dist\Nexory Crosshair.exe"
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup (ISCC.exe) not found." }
+          $binary = (Resolve-Path "dist\Nexory Crosshair.exe").Path
+          $outDir = Join-Path $PWD "dist"
+          & $iscc `
+            "/DAppVersion=${{ steps.meta.outputs.version }}" `
+            "/DBinaryPath=$binary" `
+            "/DOutputDir=$outDir" `
+            "installer\nexory-crosshair.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload unsigned portable binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: nexory-crosshair-unsigned
+          path: dist/Nexory Crosshair.exe
+          if-no-files-found: error
+
+      - name: Upload unsigned installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: nexory-crosshair-setup-unsigned
+          path: dist/NexoryCrosshairSetup.exe
+          if-no-files-found: error
