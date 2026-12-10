@@ -1,0 +1,16 @@
+[package]
+name = "nexory-ui-library"
+version = "1.0.0"
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+nexory-core = { path = "../core" }
+nexory-service = { path = "../service" }
+nexory-ui-shared = { path = "../ui-shared" }
+gpui-kit.workspace = true
+image.workspace = true
+windows = { workspace = true, features = ["Win32_Globalization", "Win32_System_Time"] }
+
+[dev-dependencies]
+serde_json.workspace = true

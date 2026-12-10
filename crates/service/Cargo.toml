@@ -1,0 +1,47 @@
+[package]
+name = "nexory-service"
+# Matches `nexory-gpui` so `updates::VERSION` reports the shipped app version.
+version = "1.0.0"
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+nexory-capture = { path = "../capture" }
+nexory-encode = { path = "../encode" }
+nexory-buffer = { path = "../buffer" }
+nexory-core = { path = "../core" }
+semver = "1"
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+toml.workspace = true
+url.workspace = true
+windows = { workspace = true, features = [
+    "Wdk_System_SystemServices",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Security_WinTrust",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+nexory-encode = { path = "../encode", features = ["test-support"] }
+windows = { workspace = true, features = ["Win32_Media_MediaFoundation"] }

@@ -4,7 +4,8 @@ on:
   push:
     branches: [main]
     paths:
-      - "Cargo.toml"
+      - "crates/gpui-app/Cargo.toml"
+      - "crates/service/Cargo.toml"
   workflow_dispatch:
 
 permissions:
@@ -12,57 +13,87 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  LLVM_MINGW_VERSION: "20261020"
 
 jobs:
   build:
-    name: Build binary and installer
+    name: Build portable zip and installer
     runs-on: windows-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+
+      - name: Install LLVM-MinGW
+        shell: pwsh
+        run: |
+          $dir = "llvm-mingw-$env:LLVM_MINGW_VERSION-ucrt-x86_64"
+          $zip = "$env:RUNNER_TEMP\$dir.zip"
+          $dest = "C:\llvm-mingw"
+          curl.exe -fsSL -o $zip "https://github.com/mstorsjo/llvm-mingw/releases/download/$env:LLVM_MINGW_VERSION/$dir.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          7z x $zip "-o$dest" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$dest\$dir\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Set up pinned Rust toolchain
+        shell: pwsh
+        run: |
+          rustc --version
+          rustup component add rustfmt clippy
+
       - uses: Swatinem/rust-cache@v2
 
-      - name: Read version from Cargo.toml
+      - name: Read app version
         id: meta
         shell: pwsh
         run: |
-          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($meta.packages | Where-Object { $_.name -eq "nexory-gpui" }).version
+          $serviceVersion = ($meta.packages | Where-Object { $_.name -eq "nexory-service" }).version
+          if (-not $version) { throw "Could not read nexory-gpui version from cargo metadata." }
+          if ($version -ne $serviceVersion) {
+            throw "Version mismatch: nexory-gpui ($version) != nexory-service ($serviceVersion)."
+          }
+          $parts = ($version -split '[-+]')[0].Split('.')
+          $versionQuad = "$($parts[0]).$($parts[1]).$($parts[2]).0"
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version_quad=$versionQuad" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Run quality gates
         run: |
           cargo fmt --all --check
-          cargo clippy --all-targets --locked -- -D warnings
-          cargo clippy --all-targets --locked --no-default-features -- -D warnings
-          cargo test --locked
-          cargo test --locked --no-default-features
+          cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+          cargo test --workspace --locked
 
       - name: Build release binary
         run: cargo build --release --locked
 
-      - name: Stage portable binary
+      - name: Stage portable zip
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target\release\nexory-crosshair.exe" "dist\Nexory Crosshair.exe"
+          $version = "${{ steps.meta.outputs.version }}"
+          $portableDir = "dist\portable"
+          New-Item -ItemType Directory -Force -Path "$portableDir\languages", "$portableDir\upload" | Out-Null
+          Copy-Item "target\release\nexory-gpui.exe" "$portableDir\Nexory Clipping.exe"
+          Copy-Item "assets\languages\EN.json", "assets\languages\SV.json", "TRANSLATIONS.md" "$portableDir\languages\"
+          Copy-Item "upload\*.js" "$portableDir\upload\"
+          Compress-Archive -Path "$portableDir\*" -DestinationPath "dist\Nexory-Clipping-$version-x64-portable.zip" -Force
 
       - name: Compile Inno Setup installer
         shell: pwsh
         run: |
-          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
           if (-not (Test-Path $iscc)) { throw "Inno Setup (ISCC.exe) not found." }
-          $binary = (Resolve-Path "dist\Nexory Crosshair.exe").Path
-          $outDir = Join-Path $PWD "dist"
+          $exe = (Resolve-Path "dist\portable\Nexory Clipping.exe").Path
+          $outDir = (Resolve-Path "dist").Path
           & $iscc `
             "/DAppVersion=${{ steps.meta.outputs.version }}" `
-            "/DBinaryPath=$binary" `
+            "/DAppVersionQuad=${{ steps.meta.outputs.version_quad }}" `
+            "/DExeSource=$exe" `
             "/DOutputDir=$outDir" `
-            "installer\nexory-crosshair.iss"
+            "installer\nexory-clipping.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Generate SHA-256 checksums
@@ -77,10 +108,10 @@ jobs:
       - name: Upload release artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: nexory-crosshair-${{ steps.meta.outputs.version }}
+          name: nexory-clipping-${{ steps.meta.outputs.version }}
           path: |
-            dist/Nexory Crosshair.exe
-            dist/NexoryCrosshairSetup.exe
+            dist/Nexory-Clipping-${{ steps.meta.outputs.version }}-x64-portable.zip
+            dist/Nexory-Clipping-${{ steps.meta.outputs.version }}-x64-setup.exe
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -94,7 +125,7 @@ jobs:
       - name: Download release artifacts
         uses: actions/download-artifact@v7
         with:
-          name: nexory-crosshair-${{ needs.build.outputs.version }}
+          name: nexory-clipping-${{ needs.build.outputs.version }}
           path: release-assets
 
       - name: Scan release assets with VirusTotal
@@ -103,9 +134,14 @@ jobs:
           VT_API_KEY: ${{ secrets.VT_API_KEY }}
         shell: pwsh
         run: |
+          if (-not $env:VT_API_KEY) {
+            Write-Warning "VT_API_KEY secret is not configured; skipping VirusTotal scan."
+            exit 0
+          }
+          $version = "${{ needs.build.outputs.version }}"
           $files = @(
-            "release-assets\Nexory Crosshair.exe",
-            "release-assets\NexoryCrosshairSetup.exe"
+            "release-assets\Nexory-Clipping-$version-x64-portable.zip",
+            "release-assets\Nexory-Clipping-$version-x64-setup.exe"
           )
           $lines = @()
 
@@ -113,9 +149,10 @@ jobs:
             $fileName = [System.IO.Path]::GetFileName($filePath)
             Write-Host "Uploading $fileName to VirusTotal..."
 
-            $uploadResponse = curl.exe -s -X POST "https://www.virustotal.com/api/v3/files" `
+            $uploadResponse = curl.exe -fsS -X POST "https://www.virustotal.com/api/v3/files" `
               -H "x-apikey: $env:VT_API_KEY" `
               -F "file=@$filePath" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
             $analysisId = $uploadResponse.data.id
             if (-not $analysisId) {
@@ -124,6 +161,7 @@ jobs:
 
             $status = "queued"
             $attempts = 0
+            $analysis = $null
             while ($status -ne "completed" -and $attempts -lt 25) {
               Start-Sleep -Seconds 15
               $attempts++
@@ -134,13 +172,16 @@ jobs:
               Write-Host "[$fileName] Status: $status ($attempts/25)"
             }
 
-            $stats = $analysis.data.attributes.stats
-            $malicious = $stats.malicious
-            $total = $stats.malicious + $stats.suspicious + $stats.undetected + $stats.harmless
             $sha256 = (Get-FileHash -Path $filePath -Algorithm SHA256).Hash.ToLowerInvariant()
             $url = "https://www.virustotal.com/gui/file/$sha256"
-
-            $lines += "VirusTotal scan ($fileName) $malicious/$total — [Report]($url)"
+            if ($status -eq "completed" -and $analysis.data.attributes.stats) {
+              $stats = $analysis.data.attributes.stats
+              $malicious = $stats.malicious
+              $total = $stats.malicious + $stats.suspicious + $stats.undetected + $stats.harmless
+              $lines += "VirusTotal scan ($fileName) $malicious/$total — [Report]($url)"
+            } else {
+              $lines += "VirusTotal scan ($fileName) pending — [Report]($url)"
+            }
           }
 
           $delimiter = "EOF_$(Get-Random)"
@@ -154,17 +195,24 @@ jobs:
           VT_NOTES: ${{ steps.vt_scan.outputs.notes }}
         shell: pwsh
         run: |
-          $tag = "v${{ needs.build.outputs.version }}"
+          $version = "${{ needs.build.outputs.version }}"
+          $tag = "v$version"
           if (gh release view $tag --repo "${{ github.repository }}" 2>$null) {
             Write-Host "Release $tag already exists, skipping."
             exit 0
           }
-          gh release create $tag `
-            "release-assets\Nexory Crosshair.exe#Nexory Crosshair.exe" `
-            "release-assets\NexoryCrosshairSetup.exe" `
-            "release-assets\SHA256SUMS.txt" `
-            --repo "${{ github.repository }}" `
-            --target "${{ github.sha }}" `
-            --title "Nexory Crosshair $tag" `
-            --notes "$env:VT_NOTES" `
-            --generate-notes
+          $ghArgs = @(
+            "release", "create", $tag,
+            "release-assets\Nexory-Clipping-$version-x64-portable.zip",
+            "release-assets\Nexory-Clipping-$version-x64-setup.exe",
+            "release-assets\SHA256SUMS.txt",
+            "--repo", "${{ github.repository }}",
+            "--target", "${{ github.sha }}",
+            "--title", "Nexory Clipping $tag",
+            "--generate-notes"
+          )
+          if ($env:VT_NOTES) {
+            $ghArgs += @("--notes", $env:VT_NOTES)
+          }
+          & gh @ghArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

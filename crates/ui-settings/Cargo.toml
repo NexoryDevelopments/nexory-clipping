@@ -1,0 +1,18 @@
+[package]
+name = "nexory-ui-settings"
+version = "1.0.0"
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+nexory-capture = { path = "../capture" }
+nexory-core = { path = "../core" }
+nexory-encode = { path = "../encode" }
+nexory-service = { path = "../service" }
+nexory-ui-shared = { path = "../ui-shared" }
+gpui-kit.workspace = true
+raw-window-handle.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

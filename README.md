@@ -1,67 +1,72 @@
+<p align="center">
+  <img src="assets/icons/nexory.webp" width="88" alt="Nexory Clipping">
+</p>
+
 # Nexory Clipping
 
-A gameplay clipping, screen recording, and screenshot tool for Windows.
+A lightweight, native game clipping, screen recording, and screenshot tool for Windows.
 
-![Alt text](https://media2.giphy.com/media/v1.Y2lkPTc5MGI3NjExYjYzcmpkZTQ5cWtncHQxbzdlaGNhYXNsaW5vdHIyZzl2a2g4b3Q3eSZlcD12MV9pbnRlcm5hbF9naWZfYnlfaWQmY3Q9Zw/71ee2MgFZsyFsBejPn/giphy.gif)
+## What's included
 
-## Features
+- **Hardware-accelerated replay & recording** — Captures games via Windows Graphics Capture and Media Foundation (NVENC, AMF, QSV) in H.264, HEVC, or AV1. Buffer 15 seconds to 10 minutes in RAM (up to 512 MiB) or rotate keyframe-aligned segments on disk, or record any display manually without a game running.
+- **Multi-track audio** — Capture all system audio or **Selected apps** (per-process WASAPI loopback on Windows build 20348+) alongside your microphone. MP4s put the stereo playback mix first and keep every source as a separate AAC track.
+- **Built-in player & timeline editor** — Scrub multi-track clips with live per-track mute, volume, and fades, split and remove segments, keyframe-snapped trim, and copy files directly to Explorer or Discord.
+- **Screenshots & region snips** — Capture the active game or freeze multi-DPI desktops to select a region, saving to WebP, PNG, or JPEG and copying straight to the clipboard.
+- **Automatic game detection** — Matches the focused executable offline against a bundled game catalog, with optional daily Discord catalog refresh and per-app capture/ignore rules.
+- **Cloud uploads & storage caps** — Optional DPAPI-encrypted uploads to FiveManage, Cloudflare R2, S3-compatible buckets, or custom HTTPS endpoints, plus library storage limits with oldest-first cleanup suggestions.
+- **Lightweight & native** — Pure Rust + GPUI desktop app with no Electron, Node.js, or WebView2 runtime. Runs quietly from the system tray and exits its capture worker as soon as the game closes.
 
-- **Instant replay:** Save the last 2 minutes of gameplay with a hotkey.
-- **Region snip:** Drag over any area and copy it to the clipboard or save it.
-- **Screenshots:** Full screen or active window.
-- **Screen recording:** Start and stop a full recording on demand.
-- **Optional cloud upload:** Upload a clip to your own storage and get a link. Supports Fivemanage, Cloudflare R2, S3-compatible storage, and custom HTTP endpoints. Uploads only happen when you pick a clip and press upload. Your credentials stay on your PC.
+## Getting started
 
-## Download
+1. Download **`Nexory-Clipping-<version>-x64-setup.exe`** (installer) or **`Nexory-Clipping-<version>-x64-portable.zip`** (portable) from [Releases](https://github.com/NexoryDevelopments/nexory-clipping/releases).
+2. Open **Nexory Clipping** from the Start menu — closing or minimizing the library leaves it running in the system tray.
+3. When Windows asks to hide the yellow capture border, choose **Allow** (or enable it later in Windows **Settings → Privacy & security → Screenshot borders**).
 
-[**Download the latest release**](https://github.com/NexoryDevelopments/nexory-clipping/releases/latest)
+Settings live in `%LOCALAPPDATA%\Nexory\config.toml`, per-app rules in `games.toml`, and upload settings in `uploads.json`. Saved media defaults to `%USERPROFILE%\Videos\nexory-clips` (an existing `%USERPROFILE%\Videos\Nexory` folder is preserved). Language packs live beside the executable in `languages/` — see [TRANSLATIONS.md](TRANSLATIONS.md) to add a translation.
 
-There are two ways to download it:
+### Default shortcuts
 
-1. **Installer (`NexoryClippingSetup.exe`):** Run the setup `.exe`. The app starts in your system tray.
-2. **Standalone (`Nexory Clipping.exe` / `.zip`):** Extract and run `Nexory Clipping.exe` directly without installing anything.
+Rebind any shortcut in **Settings → Shortcuts** (one key with optional Ctrl, Alt, Shift, or Win):
 
-Both files are unsigned, so Windows SmartScreen may warn you on first launch. Click **More info → Run anyway**.
-
-## Code signing
-
-The app is currently unsigned. I'm a student living on a fixed income of €125/month, so paying ~€10/month for a code-signing certificate isn't in my budget right now. Once enough people use the app, or if people who really like the program want to help cover the cost through small donations, I plan to get it signed in the future.
-
-Until then, Windows SmartScreen will show an "Unknown publisher" warning when you run the installer or executable. You can check your download against the SHA-256 hashes listed in each release.
-
-## Antivirus detections
-
-Some engines flag Nexory Clipping with generic machine-learning detections. Check the releases for more info and links to VirusTotal.
-
-None of them name a specific malware family, and every bundled DLL and script scans clean. This is common for new, unsigned installers and background screen capture tools.
-
-## Privacy
-
-No account and no telemetry. The app only uses the network to update the detectable-games list (cached locally), for an optional version check on launch, and for uploads you start yourself.
-
-## Default hotkeys
-
-| Action | Shortcut |
+| Shortcut | Action |
 | --- | --- |
-| Save instant replay | `Alt + F10` |
-| Region snip | `Alt + Shift + S` |
-| Screenshot | `Alt + F12` |
-| Toggle screen recording | `Alt + F9` |
+| `Ctrl+Alt+F8` | Save the last 30 seconds (starting at the nearest earlier keyframe) |
+| `Ctrl+Alt+F9` | Screenshot the active game (or primary display outside a game) |
+| `Ctrl+Alt+F10` | Freeze the desktop, snip a region, copy to clipboard, and save |
+| `Ctrl+Alt+F11` | Pick a display to record, or stop the active recording |
 
-These defaults were picked to avoid clashing with common overlays and other apps, but another program on your PC may still use the same keys. If a hotkey doesn't work or triggers something else, change it under **Settings → Shortcuts**.
+If you want to bind `Print Screen`, turn off **Use the Print Screen key to open screen capture** in Windows **Settings → Accessibility → Keyboard**.
 
-## Translations
+## How it works
 
-If your language is missing, feel free to fork and submit a translation at [NexoryDevelopments/nexory-translations](https://github.com/NexoryDevelopments/nexory-translations).
+One executable (`Nexory Clipping.exe`) handles all roles:
 
-## Support
+- **Library & tray (default / `--tray`)** — Native GPUI (`gpui-kit`) library, player, timeline editor, settings, snip overlay, and system tray. Closing the library window releases its UI/GPU resources while the tray stays resident.
+- **Capture worker (`--capture-worker`)** — Spawned on demand while a game or manual recording is active, isolating D3D11/WGC capture, Media Foundation encoding, and WASAPI audio. Finalizes pending saves and exits cleanly when the game closes.
+- **Elevated hotkey helper (`--hotkey-helper`)** — Optional user-approved relay so shortcuts keep working while an administrator-elevated game has focus.
+- **Game catalog refresh (`--refresh-games`)** — Off by default. When enabled in Settings, checks Discord's public detectable-games list at most once every 24 hours and caches results locally.
+- **Media probe (`--probe-media`)** — Out-of-process MP4 probing so malformed files never affect the library UI.
 
-Nexory Clipping is free. If you want to support development or help cover code-signing costs, you can do so on [Ko-fi](https://ko-fi.com/nexory).
+No DLL injection, no graphics API hooks, and no game memory reading. Focus tracking uses an out-of-context WinEvent notification with `PROCESS_QUERY_LIMITED_INFORMATION`, hotkeys use Win32 `RegisterHotKey`, upload credentials are encrypted at rest with Windows DPAPI, and diagnostic bundles (**Settings → Logs**) are opt-in and locally redacted.
 
-## Feedback
+## Building from source
 
-Found a bug, have an idea, or a game that isn't detected? Open an issue in the [Issues](https://github.com/NexoryDevelopments/nexory-clipping/issues) tab.
+Requires Windows (x64), `rustup` (toolchain pinned in `rust-toolchain.toml`), and LLVM-MinGW on `PATH` — no Node.js or WebView2 runtime required:
 
-## License
+```powershell
+cargo build --release --locked
+cargo test --workspace --locked
+```
 
-Freeware. See [LICENSE](https://github.com/NexoryDevelopments/nexory-clipping/blob/main/LICENSE) for the terms.
+To build the Windows installer locally (requires [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
+
+```powershell
+.\installer\build-installer.ps1
+```
+
+Pass `-SkipBuild` if `target\release\nexory-gpui.exe` is already built.
+
+## Disclaimer
+
+- **Built with AI:** This project was built with heavy AI assistance. I prefer to be open and upfront about that — feel free to read the code, audit it, open issues, or contribute improvements.
+- **Anti-cheat / capture:** Nexory Clipping uses standard Windows Graphics Capture without DLL injection, graphics API hooks, or game memory reading, though some competitive titles or anti-cheat policies may still restrict screen capture.

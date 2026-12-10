@@ -1,0 +1,16 @@
+[package]
+name = "nexory-ui-player"
+version = "1.0.0"
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+nexory-core = { path = "../core" }
+nexory-encode = { path = "../encode" }
+nexory-player = { path = "../player" }
+nexory-service = { path = "../service" }
+nexory-ui-shared = { path = "../ui-shared" }
+gpui-kit.workspace = true
+image.workspace = true
+futures.workspace = true
+raw-window-handle.workspace = true

@@ -1,0 +1,27 @@
+[package]
+name = "nexory-gpui"
+version = "1.0.0"
+edition.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "nexory-gpui"
+path = "src/main.rs"
+
+[dependencies]
+nexory-capture = { path = "../capture" }
+nexory-encode = { path = "../encode" }
+nexory-core = { path = "../core" }
+nexory-service = { path = "../service" }
+nexory-ui-shared = { path = "../ui-shared" }
+nexory-ui-library = { path = "../ui-library" }
+nexory-ui-player = { path = "../ui-player" }
+nexory-ui-settings = { path = "../ui-settings" }
+gpui-kit.workspace = true
+image.workspace = true
+windows = { workspace = true, features = ["Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+futures.workspace = true
+raw-window-handle.workspace = true
+
+[build-dependencies]
+embed-resource = "3"

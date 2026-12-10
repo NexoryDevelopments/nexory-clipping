@@ -1,0 +1,11 @@
+[package]
+name = "nexory-buffer"
+version = "0.1.0"
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+nexory-encode = { path = "../encode" }
+
+[dev-dependencies]
+nexory-encode = { path = "../encode", features = ["test-support"] }

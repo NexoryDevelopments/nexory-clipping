@@ -1,5 +1,5 @@
-# Checks every push and pull request and verifies both the portable binary and installer build.
-# Tagged releases are built and published by release.yml.
+# Checks every push and pull request and verifies both the portable archive and installer build.
+# Releases are built and published by release.yml.
 name: CI
 
 on:
@@ -12,6 +12,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  LLVM_MINGW_VERSION: "20261020"
 
 jobs:
   check:
@@ -19,66 +20,112 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+
+      - name: Install LLVM-MinGW
+        shell: pwsh
+        run: |
+          $dir = "llvm-mingw-$env:LLVM_MINGW_VERSION-ucrt-x86_64"
+          $zip = "$env:RUNNER_TEMP\$dir.zip"
+          $dest = "C:\llvm-mingw"
+          curl.exe -fsSL -o $zip "https://github.com/mstorsjo/llvm-mingw/releases/download/$env:LLVM_MINGW_VERSION/$dir.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          7z x $zip "-o$dest" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$dest\$dir\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Set up pinned Rust toolchain
+        shell: pwsh
+        run: |
+          rustc --version
+          rustup component add rustfmt clippy
+
       - uses: Swatinem/rust-cache@v2
+
       - run: cargo fmt --all --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo clippy --all-targets --locked --no-default-features -- -D warnings
-      - run: cargo test --locked
-      - run: cargo test --locked --no-default-features
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --workspace --locked
 
   build:
-    name: Build binary and installer
+    name: Build portable zip and installer
     needs: check
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install LLVM-MinGW
+        shell: pwsh
+        run: |
+          $dir = "llvm-mingw-$env:LLVM_MINGW_VERSION-ucrt-x86_64"
+          $zip = "$env:RUNNER_TEMP\$dir.zip"
+          $dest = "C:\llvm-mingw"
+          curl.exe -fsSL -o $zip "https://github.com/mstorsjo/llvm-mingw/releases/download/$env:LLVM_MINGW_VERSION/$dir.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          7z x $zip "-o$dest" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$dest\$dir\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Set up pinned Rust toolchain
+        shell: pwsh
+        run: rustc --version
+
       - uses: Swatinem/rust-cache@v2
 
-      - name: Read crate version
+      - name: Read app version
         id: meta
         shell: pwsh
         run: |
-          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($meta.packages | Where-Object { $_.name -eq "nexory-gpui" }).version
+          $serviceVersion = ($meta.packages | Where-Object { $_.name -eq "nexory-service" }).version
+          if (-not $version) { throw "Could not read nexory-gpui version from cargo metadata." }
+          if ($version -ne $serviceVersion) {
+            throw "Version mismatch: nexory-gpui ($version) != nexory-service ($serviceVersion)."
+          }
+          $parts = ($version -split '[-+]')[0].Split('.')
+          $versionQuad = "$($parts[0]).$($parts[1]).$($parts[2]).0"
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version_quad=$versionQuad" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Build release binary
         run: cargo build --release --locked
 
-      - name: Stage portable binary
+      - name: Stage portable zip
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target\release\nexory-crosshair.exe" "dist\Nexory Crosshair.exe"
+          $version = "${{ steps.meta.outputs.version }}"
+          $portableDir = "dist\portable"
+          New-Item -ItemType Directory -Force -Path "$portableDir\languages", "$portableDir\upload" | Out-Null
+          Copy-Item "target\release\nexory-gpui.exe" "$portableDir\Nexory Clipping.exe"
+          Copy-Item "assets\languages\EN.json", "assets\languages\SV.json", "TRANSLATIONS.md" "$portableDir\languages\"
+          Copy-Item "upload\*.js" "$portableDir\upload\"
+          Compress-Archive -Path "$portableDir\*" -DestinationPath "dist\Nexory-Clipping-$version-x64-portable.zip" -Force
 
       - name: Build Inno Setup installer
         shell: pwsh
         run: |
-          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
           if (-not (Test-Path $iscc)) { throw "Inno Setup (ISCC.exe) not found." }
-          $binary = (Resolve-Path "dist\Nexory Crosshair.exe").Path
-          $outDir = Join-Path $PWD "dist"
+          $exe = (Resolve-Path "dist\portable\Nexory Clipping.exe").Path
+          $outDir = (Resolve-Path "dist").Path
           & $iscc `
             "/DAppVersion=${{ steps.meta.outputs.version }}" `
-            "/DBinaryPath=$binary" `
+            "/DAppVersionQuad=${{ steps.meta.outputs.version_quad }}" `
+            "/DExeSource=$exe" `
             "/DOutputDir=$outDir" `
-            "installer\nexory-crosshair.iss"
+            "installer\nexory-clipping.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Upload unsigned portable binary
+      - name: Upload unsigned portable zip
         uses: actions/upload-artifact@v7
         with:
-          name: nexory-crosshair-unsigned
-          path: dist/Nexory Crosshair.exe
+          name: nexory-clipping-portable-unsigned
+          path: dist/Nexory-Clipping-${{ steps.meta.outputs.version }}-x64-portable.zip
           if-no-files-found: error
 
       - name: Upload unsigned installer
         uses: actions/upload-artifact@v7
         with:
-          name: nexory-crosshair-setup-unsigned
-          path: dist/NexoryCrosshairSetup.exe
+          name: nexory-clipping-setup-unsigned
+          path: dist/Nexory-Clipping-${{ steps.meta.outputs.version }}-x64-setup.exe
           if-no-files-found: error
