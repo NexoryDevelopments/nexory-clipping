@@ -13,7 +13,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  LLVM_MINGW_VERSION: "20261020"
 
 jobs:
   build:
@@ -23,25 +22,11 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-
-      - name: Install LLVM-MinGW
-        shell: pwsh
-        run: |
-          $dir = "llvm-mingw-$env:LLVM_MINGW_VERSION-ucrt-x86_64"
-          $zip = "$env:RUNNER_TEMP\$dir.zip"
-          $dest = "C:\llvm-mingw"
-          curl.exe -fsSL -o $zip "https://github.com/mstorsjo/llvm-mingw/releases/download/$env:LLVM_MINGW_VERSION/$dir.zip"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          7z x $zip "-o$dest" -y | Out-Null
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "$dest\$dir\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
-
       - name: Set up pinned Rust toolchain
         shell: pwsh
         run: |
           rustc --version
           rustup component add rustfmt clippy
-
       - uses: Swatinem/rust-cache@v2
 
       - name: Read app version

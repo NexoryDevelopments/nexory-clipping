@@ -51,7 +51,7 @@ No DLL injection, no graphics API hooks, and no game memory reading. Focus track
 
 ## Building from source
 
-Requires Windows (x64), `rustup` (toolchain pinned in `rust-toolchain.toml`), and LLVM-MinGW on `PATH` — no Node.js or WebView2 runtime required:
+Requires Windows (x64) and Rust (toolchain pinned in `rust-toolchain.toml`, MSVC or LLVM-MinGW) — no Node.js or WebView2 runtime required:
 
 ```powershell
 cargo build --release --locked
