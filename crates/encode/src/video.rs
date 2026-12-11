@@ -1197,7 +1197,11 @@ mod tests {
             )
             .ok()?;
         }
-        Some((device?, context?))
+        let (device, context) = (device?, context?);
+        // Basic/headless display drivers can create a D3D11 device without D3D11 video interfaces.
+        device.cast::<ID3D11VideoDevice>().ok()?;
+        context.cast::<ID3D11VideoContext>().ok()?;
+        Some((device, context))
     }
 
     /// Encode two seconds of 320x240 frames and drain, returning the published format and packets.
