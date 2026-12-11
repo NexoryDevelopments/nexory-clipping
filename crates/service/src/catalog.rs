@@ -30,7 +30,11 @@ pub fn generation() -> u64 {
 }
 
 fn bundled_title(key: &str) -> Option<&'static str> {
-    let bytes = BUNDLED_TSV.as_bytes();
+    search_tsv(BUNDLED_TSV, key)
+}
+
+fn search_tsv<'a>(tsv: &'a str, key: &str) -> Option<&'a str> {
+    let bytes = tsv.as_bytes();
     let mut lo = 0usize;
     let mut hi = bytes.len();
     while lo < hi {
@@ -43,7 +47,7 @@ fn bundled_title(key: &str) -> Option<&'static str> {
             .iter()
             .position(|&b| b == b'\n')
             .map_or(hi, |rel| line_start + rel);
-        let line = &BUNDLED_TSV[line_start..line_end];
+        let line = tsv[line_start..line_end].trim_end_matches('\r');
         let Some((entry_key, title)) = line.split_once('\t') else {
             break;
         };
@@ -402,5 +406,10 @@ mod tests {
         );
         assert_eq!(bundled_title("definitely-not-a-game/nope.exe"), None);
         assert_eq!(bundled_title(""), None);
+        let crlf = "a.exe\tAlpha\r\nb.exe\tBeta\r\nc.exe\tGamma\r\n";
+        assert_eq!(search_tsv(crlf, "a.exe"), Some("Alpha"));
+        assert_eq!(search_tsv(crlf, "b.exe"), Some("Beta"));
+        assert_eq!(search_tsv(crlf, "c.exe"), Some("Gamma"));
+        assert_eq!(search_tsv(crlf, "d.exe"), None);
     }
 }
