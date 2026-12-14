@@ -5,7 +5,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use nexory_capture::{DisplayTarget, recording_monitors};
-use nexory_core::{Action, AudioMode, Config, Library, Result, STORAGE_LIMIT_REACHED};
+use nexory_core::{Action, AudioMode, Config, Library, Result};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindowVisible};
@@ -77,7 +77,7 @@ pub(super) struct EngineParams<'a> {
     pub(super) foreground: &'a Foreground,
     pub(super) commands: &'a Receiver<Message>,
     pub(super) events: &'a Events,
-    pub(super) stopping: &'a AtomicBool,
+    pub(super) stopping: &'a Arc<AtomicBool>,
 }
 
 pub(super) fn run(params: EngineParams<'_>) -> Result<()> {
@@ -92,6 +92,9 @@ pub(super) fn run(params: EngineParams<'_>) -> Result<()> {
         stopping,
     } = params;
     nexory_buffer::clean_abandoned_spools(spool);
+    let mut recovery_cancel = Arc::new(AtomicBool::new(false));
+    let mut recovery_worker =
+        spawn_recording_recovery(&config, events, stopping, &recovery_cancel);
     let (mut rules, rules_problem) = Rules::load(rules_path);
     let mut detector = Detector::default();
     let mut active: Option<GameCapture> = None;
@@ -151,9 +154,9 @@ pub(super) fn run(params: EngineParams<'_>) -> Result<()> {
             let needs_poll = active
                 .as_ref()
                 .is_some_and(|game| !game.watch.is_event_driven())
-                || desktop
-                    .as_ref()
-                    .is_some_and(|recording| recording.closing.is_some());
+                || desktop.as_ref().is_some_and(|recording| {
+                    recording.closing.is_some() || recording.pipe_failed.load(Relaxed)
+                });
             let worker_poll = needs_poll.then(|| Instant::now() + ENGINE_POLL);
             let worker_retry = worker_retry
                 .as_ref()
@@ -185,8 +188,14 @@ pub(super) fn run(params: EngineParams<'_>) -> Result<()> {
                 let output_changed = config.output != next.output;
                 let restart = audio_changed(&config, &next) || output_changed;
                 let result = (|| -> Result<bool> {
-                    if output_changed && let Some(task) = idle_screenshot.take() {
-                        let _ = task.join();
+                    if output_changed {
+                        if let Some(task) = idle_screenshot.take() {
+                            let _ = task.join();
+                        }
+                        recovery_cancel.store(true, Relaxed);
+                        if let Some(worker) = recovery_worker.take() {
+                            let _ = worker.join();
+                        }
                     }
                     if (restart || !next.recording_enabled)
                         && let Some(recording) = &mut desktop
@@ -209,6 +218,11 @@ pub(super) fn run(params: EngineParams<'_>) -> Result<()> {
                     }
                     config = next;
                     settings_ready = true;
+                    if output_changed {
+                        recovery_cancel = Arc::new(AtomicBool::new(false));
+                        recovery_worker =
+                            spawn_recording_recovery(&config, events, stopping, &recovery_cancel);
+                    }
                     if let Some(target) = resume {
                         if !stopping.load(Relaxed) {
                             match config.prepare_output().and_then(|()| {
@@ -411,9 +425,8 @@ pub(super) fn run(params: EngineParams<'_>) -> Result<()> {
                     continue;
                 }
                 if let Some(recording) = &mut desktop {
-                    if recording.close_input() {
-                        status(events, "Finishing desktop recording…");
-                    }
+                    recording.close_input();
+                    status(events, "Finishing desktop recording…");
                 } else if settings_ready {
                     match recording_monitors() {
                         Ok(monitors) => match action {
@@ -598,6 +611,11 @@ pub(super) fn run(params: EngineParams<'_>) -> Result<()> {
             .join()
             .map_err(|_| "Display screenshot worker panicked")?;
     }
+    if let Some(worker) = recovery_worker {
+        worker
+            .join()
+            .map_err(|_| "Recording recovery worker panicked")?;
+    }
     Ok(())
 }
 
@@ -644,7 +662,7 @@ pub(super) fn start_desktop(
         if Library::open(config.output.clone()).storage_remaining(config.storage_limit_gb)?
             == Some(0)
         {
-            return Err(STORAGE_LIMIT_REACHED.into());
+            return Err(StorageLimit(RECORDING_HEADER_RESERVE).into());
         }
         CaptureWorker::start(
             None,
@@ -658,6 +676,7 @@ pub(super) fn start_desktop(
     match start {
         Ok(recording) => Some(recording),
         Err(error) => {
+            report_storage_block(events, &*error);
             let _ = events.send(Event::ActionFailed(format!(
                 "Desktop recording could not start: {error}"
             )));

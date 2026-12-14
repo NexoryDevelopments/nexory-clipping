@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use nexory_capture::{DisplayTarget, RecordingMonitor};
 use nexory_core::{Action, Config, Result, Saved, StorageLimit};
-use nexory_encode::TICKS;
 use serde::{Deserialize, Serialize};
 
 use crate::detection::Foreground;
@@ -37,7 +36,7 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const WORKER_GRACE: Duration = Duration::from_secs(5);
 const ENGINE_POLL: Duration = Duration::from_millis(100);
 const ENGINE_QUEUE: usize = 16;
-const RECORDING_PART: i64 = 60 * TICKS;
+const DESKTOP_FINALIZE_GRACE: Duration = Duration::from_secs(300);
 const STALL_PROBE_INTERVAL: Duration = Duration::from_secs(60);
 const HIDDEN_VIDEO_GRACE: Duration = Duration::from_millis(500);
 /// Housekeeping cadence when no capture data or command wakes the worker.
@@ -81,7 +80,7 @@ pub enum SavedAs {
     Screenshot,
     Snip,
     Recording,
-    RecordingPart,
+    RecoveredRecording,
 }
 
 impl SavedAs {
@@ -90,7 +89,8 @@ impl SavedAs {
             Self::Clip => "Clip saved",
             Self::Screenshot => "Screenshot saved",
             Self::Snip => "Snip saved",
-            Self::Recording | Self::RecordingPart => "Recording saved",
+            Self::Recording => "Recording saved",
+            Self::RecoveredRecording => "Recording recovered",
         }
     }
 }

@@ -13,40 +13,6 @@ use crate::audio_mix::{StereoMix, StreamCursor};
 use super::*;
 
 #[test]
-fn recording_overlap_keeps_late_audio_until_audio_or_video_advances() {
-    let start = 60 * TICKS;
-    let mut packet = Packet {
-        track: 1,
-        pts: start - 1,
-        duration: TICKS / 50,
-        key: false,
-        dts: None,
-        data: Arc::default(),
-    };
-    assert_eq!(
-        recording_overlap(&packet, start),
-        RecordingOverlap::Outgoing
-    );
-    packet.pts = start;
-    assert_eq!(recording_overlap(&packet, start), RecordingOverlap::Current);
-    packet.pts = start + crate::audio_mix::SETTLE + 1;
-    assert_eq!(recording_overlap(&packet, start), RecordingOverlap::Current);
-    packet.track = MIX_TRACK;
-    packet.pts = start - TICKS / 50;
-    assert_eq!(
-        recording_overlap(&packet, start),
-        RecordingOverlap::Outgoing
-    );
-    packet.pts = start + TICKS / 2 + 1;
-    assert_eq!(recording_overlap(&packet, start), RecordingOverlap::Settled);
-    packet.track = 0;
-    packet.pts -= 1;
-    assert_eq!(recording_overlap(&packet, start), RecordingOverlap::Current);
-    packet.pts += 1;
-    assert_eq!(recording_overlap(&packet, start), RecordingOverlap::Settled);
-}
-
-#[test]
 fn replay_warmup_and_busy_saves_are_statuses() {
     let (events, receiver) = Events::channel();
     for expected in [
@@ -482,11 +448,7 @@ fn app_audio_problems_clear_after_ready_recovery_and_report_new_failures() {
     ));
 }
 
-#[test]
-fn recording_checkpoints_at_keyframes() {
-    let _media = MediaFoundation::start().unwrap();
-    let root = unique_path(&std::env::temp_dir(), "nexory-checkpoint-test", "dir");
-    std::fs::create_dir(&root).unwrap();
+fn read_synthetic_video_packets(root: &Path) -> (nexory_encode::VideoInfo, Vec<Packet>) {
     // NEXORY_MIX_FIXTURE overrides the synthetic 5 s clip with one keyframe per second.
     let input = std::env::var_os("NEXORY_MIX_FIXTURE")
         .map(PathBuf::from)
@@ -495,8 +457,7 @@ fn recording_checkpoints_at_keyframes() {
             nexory_encode::test_support::write_synthetic_multitrack_mp4(&synthetic, 5);
             synthetic
         });
-    let (sender, packets) = mpsc::channel();
-    let (events, events_rx) = Events::channel();
+    let mut packets = Vec::new();
     let video = unsafe {
         use windows::Win32::Media::MediaFoundation::*;
         let reader =
@@ -517,7 +478,6 @@ fn recording_checkpoints_at_keyframes() {
         let mut header = vec![0; ty.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER).unwrap() as usize];
         ty.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut header, None)
             .unwrap();
-        let mut frames = 0;
         let mut prior_pts = 0;
         loop {
             let (mut flags, mut sample) = (0, None);
@@ -529,7 +489,7 @@ fn recording_checkpoints_at_keyframes() {
             }
             let Some(sample) = sample else { continue };
             let key = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
-            if frames == 0 && !key {
+            if packets.is_empty() && !key {
                 continue;
             }
             let buffer = sample.ConvertToContiguousBuffer().unwrap();
@@ -538,25 +498,22 @@ fn recording_checkpoints_at_keyframes() {
             let data = std::sync::Arc::from(std::slice::from_raw_parts(ptr, len as usize));
             buffer.Unlock().unwrap();
             let pts = sample.GetSampleTime().unwrap();
-            if frames == 0 {
+            if packets.is_empty() {
                 prior_pts = pts;
             }
-            sender
-                .send(Packet {
-                    track: 0,
-                    pts,
-                    dts: None,
-                    duration: sample.GetSampleDuration().unwrap(),
-                    key,
-                    data,
-                })
-                .unwrap();
-            frames += 1;
+            packets.push(Packet {
+                track: 0,
+                pts,
+                dts: None,
+                duration: sample.GetSampleDuration().unwrap(),
+                key,
+                data,
+            });
             if pts - prior_pts >= 4 * TICKS {
                 break;
             }
         }
-        assert!(frames > 2);
+        assert!(packets.len() > 2);
         nexory_encode::VideoInfo {
             codec,
             width: (size >> 32) as u32,
@@ -568,14 +525,28 @@ fn recording_checkpoints_at_keyframes() {
             software: false,
         }
     };
+    (video, packets)
+}
+
+#[test]
+fn recording_saves_single_mp4_and_cleans_journal() {
+    let _media = MediaFoundation::start().unwrap();
+    let root = unique_path(&std::env::temp_dir(), "nexory-single-mp4-test", "dir");
+    std::fs::create_dir(&root).unwrap();
+    let (video, fixture_packets) = read_synthetic_video_packets(&root);
+    let (sender, packets) = mpsc::channel();
+    for packet in fixture_packets {
+        sender.send(packet).unwrap();
+    }
     drop(sender);
+    let (events, events_rx) = Events::channel();
     let formats = [(0, Format::Video(video))];
     let config = Config {
         output: root.clone(),
         ..Config::default()
     };
-    write_recording(&config, &formats, &[], &events, packets, TICKS).unwrap();
-    let parts: Vec<_> = events_rx
+    write_recording(&config, &formats, &[], &events, packets).unwrap();
+    let saved: Vec<_> = events_rx
         .try_iter()
         .filter_map(|event| match event {
             Event::Saved(saved, _, notice) => {
@@ -585,14 +556,117 @@ fn recording_checkpoints_at_keyframes() {
             _ => None,
         })
         .collect();
-    assert!(parts.len() >= 2);
-    assert!(matches!(parts.first().unwrap().1, SavedAs::RecordingPart));
-    assert!(matches!(parts.last().unwrap().1, SavedAs::Recording));
-    assert!(
-        parts
-            .iter()
-            .all(|(path, _)| nexory_encode::media_info(path).unwrap().duration > 0.0)
-    );
+    assert_eq!(saved.len(), 1);
+    assert!(matches!(saved[0].1, SavedAs::Recording));
+    assert!(nexory_encode::media_info(&saved[0].0).unwrap().duration > 3.0);
+    let recording_dir = root.join("clips").join("Unknown");
+    let leftover_journals: Vec<_> = std::fs::read_dir(&recording_dir)
+        .unwrap()
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("rec"))
+        .collect();
+    assert!(leftover_journals.is_empty());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn recover_abandoned_recording_salvages_truncated_crash_journal() {
+    use std::io::Write;
+    let _media = MediaFoundation::start().unwrap();
+    let root = unique_path(&std::env::temp_dir(), "nexory-recover-crash-test", "dir");
+    let dir = root.join("clips").join("Unknown");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (video, fixture_packets) = read_synthetic_video_packets(&root);
+    let journal_path = dir.join(".nexory-recording-crash.rec");
+    {
+        let mut file = std::fs::File::create(&journal_path).unwrap();
+        let header = RecordingHeader {
+            start: fixture_packets[0].pts,
+            formats: vec![(0, Format::Video(video))],
+            audio_names: Vec::new(),
+        };
+        write_journal_header(&mut file, &header).unwrap();
+        for packet in &fixture_packets {
+            write_journal_packet(&mut file, packet).unwrap();
+        }
+        // Simulate a crash mid-write with a truncated trailing packet header/payload.
+        file.write_all(&[0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9]).unwrap();
+        file.flush().unwrap();
+    }
+    let (events, events_rx) = Events::channel();
+    let config = Config {
+        output: root.clone(),
+        ..Config::default()
+    };
+    let stopping = AtomicBool::new(false);
+    let cancel = AtomicBool::new(false);
+    recover_abandoned_recordings(&config, &events, &stopping, &cancel);
+    let saved: Vec<_> = events_rx
+        .try_iter()
+        .filter_map(|event| match event {
+            Event::Saved(saved, _, notice) => Some((saved.path, notice)),
+            Event::ActionFailed(message) => panic!("Unexpected recovery failure: {message}"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(saved.len(), 1);
+    assert!(matches!(saved[0].1, SavedAs::RecoveredRecording));
+    assert!(nexory_encode::media_info(&saved[0].0).unwrap().duration > 3.0);
+    assert!(!journal_path.exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn recover_abandoned_recording_skips_locked_journal() {
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = unique_path(&std::env::temp_dir(), "nexory-recover-locked-test", "dir");
+    let dir = root.join("clips").join("Unknown");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal_path = dir.join(".nexory-recording-live.rec");
+    let _lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(&journal_path)
+        .unwrap();
+    let (events, events_rx) = Events::channel();
+    let config = Config {
+        output: root.clone(),
+        ..Config::default()
+    };
+    let stopping = AtomicBool::new(false);
+    let cancel = AtomicBool::new(false);
+    recover_abandoned_recordings(&config, &events, &stopping, &cancel);
+    assert!(events_rx.try_recv().is_err());
+    assert!(journal_path.exists());
+    drop(_lock);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn recover_abandoned_recording_removes_empty_truncated_header() {
+    let root = unique_path(&std::env::temp_dir(), "nexory-recover-empty-test", "dir");
+    let dir = root.join("clips").join("Unknown");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal_path = dir.join(".nexory-recording-empty.rec");
+    std::fs::write(&journal_path, b"NXRC").unwrap();
+    let (events, events_rx) = Events::channel();
+    let config = Config {
+        output: root.clone(),
+        ..Config::default()
+    };
+    let stopping = AtomicBool::new(false);
+    let cancel = AtomicBool::new(false);
+    recover_abandoned_recordings(&config, &events, &stopping, &cancel);
+    for event in events_rx.try_iter() {
+        assert!(
+            !matches!(event, Event::ActionFailed(_)),
+            "Unexpected ActionFailed on empty/truncated header"
+        );
+    }
+    assert!(!journal_path.exists());
     std::fs::remove_dir_all(&root).unwrap();
 }
 
@@ -695,5 +769,296 @@ fn audio_open_error_reports_privacy_block_and_deduplicates() {
         &emitted[0],
         Event::CaptureProblem(msg)
             if msg.contains("Microphone unavailable · retrying: device disconnected")
+    ));
+}
+
+#[test]
+fn recording_and_recovery_preserve_audio_and_omit_empty_tracks() {
+    let _media = MediaFoundation::start().unwrap();
+    let root = unique_path(&std::env::temp_dir(), "nexory-multitrack-rec-test", "dir");
+    std::fs::create_dir(&root).unwrap();
+    let (video, video_packets) = read_synthetic_video_packets(&root);
+    let mut audio_encoder = AudioEncoder::new(1, PCM_RATE, 2).unwrap();
+    let audio_format = audio_encoder.format.clone();
+    let empty_audio_format = AudioEncoder::new(2, PCM_RATE, 2).unwrap().format;
+    let start_pts = video_packets[0].pts;
+    let pcm = vec![1200i16; 960 * 2];
+    let mut audio_packets = Vec::new();
+    for index in 0..40i64 {
+        let pts = start_pts + index * (TICKS / 50);
+        audio_packets.extend(audio_encoder.encode_pcm(&pcm, pts, false).unwrap());
+    }
+    audio_packets.extend(audio_encoder.finish().unwrap());
+    assert!(!audio_packets.is_empty());
+
+    let formats = vec![
+        (0, Format::Video(video)),
+        (1, audio_format),
+        (2, empty_audio_format),
+    ];
+    let audio_names = vec![
+        (1, "System Audio".into()),
+        (2, "Microphone".into()),
+    ];
+
+    // 1. Live write_recording with video + track 1 audio, leaving track 2 empty.
+    let (sender, packets) = mpsc::channel();
+    let mut combined = video_packets.clone();
+    combined.extend(audio_packets.clone());
+    combined.sort_by_key(|packet| (packet.pts, packet.track));
+    for packet in &combined {
+        sender.send(packet.clone()).unwrap();
+    }
+    drop(sender);
+    let (events, events_rx) = Events::channel();
+    let config = Config {
+        output: root.clone(),
+        ..Config::default()
+    };
+    write_recording(&config, &formats, &audio_names, &events, packets).unwrap();
+    let live_saved: Vec<_> = events_rx
+        .try_iter()
+        .filter_map(|event| match event {
+            Event::Saved(saved, _, SavedAs::Recording) => Some(saved),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(live_saved.len(), 1);
+    assert_eq!(live_saved[0].info.audio_tracks, vec!["System Audio"]);
+    assert!(nexory_encode::media_info(&live_saved[0].path).unwrap().duration > 3.0);
+
+    // 2. Crash recovery of a multi-track journal with an unused track 2.
+    let dir = root.join("clips").join("Unknown");
+    let journal_path = dir.join(".nexory-recording-multitrack.rec");
+    {
+        let mut file = std::fs::File::create(&journal_path).unwrap();
+        let header = RecordingHeader {
+            start: start_pts,
+            formats: formats.clone(),
+            audio_names: audio_names.clone(),
+        };
+        write_journal_header(&mut file, &header).unwrap();
+        for packet in &combined {
+            write_journal_packet(&mut file, packet).unwrap();
+        }
+    }
+    let (events, events_rx) = Events::channel();
+    let stopping = AtomicBool::new(false);
+    let cancel = AtomicBool::new(false);
+    recover_abandoned_recordings(&config, &events, &stopping, &cancel);
+    let recovered: Vec<_> = events_rx
+        .try_iter()
+        .filter_map(|event| match event {
+            Event::Saved(saved, _, SavedAs::RecoveredRecording) => Some(saved),
+            Event::ActionFailed(message) => panic!("Unexpected recovery failure: {message}"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].info.audio_tracks, vec!["System Audio"]);
+    assert!(!journal_path.exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn write_recording_waits_for_real_non_empty_video_keyframe() {
+    let _media = MediaFoundation::start().unwrap();
+    let root = unique_path(&std::env::temp_dir(), "nexory-wait-keyframe-test", "dir");
+    std::fs::create_dir(&root).unwrap();
+    let (video, fixture_packets) = read_synthetic_video_packets(&root);
+    let start_pts = fixture_packets[0].pts;
+    let (sender, packets) = mpsc::channel();
+    // Leading empty video keyframe, non-keyframe video packet, and audio packet must be skipped.
+    sender
+        .send(Packet {
+            track: 0,
+            pts: start_pts - 3 * (TICKS / 60),
+            dts: None,
+            duration: TICKS / 60,
+            key: true,
+            data: Arc::default(),
+        })
+        .unwrap();
+    sender
+        .send(Packet {
+            track: 0,
+            pts: start_pts - 2 * (TICKS / 60),
+            dts: None,
+            duration: TICKS / 60,
+            key: false,
+            data: Arc::from([1u8, 2, 3, 4].as_slice()),
+        })
+        .unwrap();
+    sender
+        .send(Packet {
+            track: 1,
+            pts: start_pts - (TICKS / 60),
+            dts: None,
+            duration: TICKS / 60,
+            key: true,
+            data: Arc::from([5u8, 6, 7, 8].as_slice()),
+        })
+        .unwrap();
+    for packet in fixture_packets {
+        sender.send(packet).unwrap();
+    }
+    drop(sender);
+    let (events, events_rx) = Events::channel();
+    let formats = [(0, Format::Video(video))];
+    let config = Config {
+        output: root.clone(),
+        ..Config::default()
+    };
+    write_recording(&config, &formats, &[], &events, packets).unwrap();
+    let saved: Vec<_> = events_rx
+        .try_iter()
+        .filter_map(|event| match event {
+            Event::Saved(saved, _, SavedAs::Recording) => Some(saved),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(saved.len(), 1);
+    assert!(nexory_encode::media_info(&saved[0].path).unwrap().duration > 3.0);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn recover_abandoned_recording_preserves_journal_and_cleans_staged_on_storage_limit() {
+    let _media = MediaFoundation::start().unwrap();
+    let root = unique_path(&std::env::temp_dir(), "nexory-recover-limit-test", "dir");
+    let dir = root.join("clips").join("Unknown");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (video, fixture_packets) = read_synthetic_video_packets(&root);
+    let journal_path = dir.join(".nexory-recording-limit.rec");
+    {
+        let mut file = std::fs::File::create(&journal_path).unwrap();
+        let header = RecordingHeader {
+            start: fixture_packets[0].pts,
+            formats: vec![(0, Format::Video(video))],
+            audio_names: Vec::new(),
+        };
+        write_journal_header(&mut file, &header).unwrap();
+        for packet in &fixture_packets {
+            write_journal_packet(&mut file, packet).unwrap();
+        }
+    }
+    let (events, events_rx) = Events::channel();
+    let config = Config {
+        output: root.clone(),
+        storage_limit_gb: Some(0),
+        ..Config::default()
+    };
+    let stopping = AtomicBool::new(false);
+    let cancel = AtomicBool::new(false);
+    recover_abandoned_recordings(&config, &events, &stopping, &cancel);
+    let emitted: Vec<Event> = events_rx.try_iter().collect();
+    assert!(emitted.iter().any(|event| matches!(event, Event::StorageBlocked(bytes) if *bytes > 0)));
+    assert!(emitted.iter().any(|event| matches!(
+        event,
+        Event::ActionFailed(msg) if msg.contains(nexory_core::STORAGE_LIMIT_REACHED)
+    )));
+    assert!(journal_path.exists());
+    let stranded: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.ends_with(".mp4")
+        })
+        .collect();
+    assert!(stranded.is_empty(), "Unexpected stranded mp4 files: {stranded:?}");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn recover_abandoned_recording_respects_cancellation_and_sweeps_orphaned_partials() {
+    let root = unique_path(&std::env::temp_dir(), "nexory-recover-cancel-test", "dir");
+    let dir = root.join("clips").join("Unknown");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal_path = dir.join(".nexory-recording-cancel.rec");
+    std::fs::write(&journal_path, b"placeholder").unwrap();
+    let orphan_partial = dir.join(".nexory-99999-0.partial.mp4");
+    std::fs::write(&orphan_partial, b"partial").unwrap();
+
+    // Cancelled before work starts: preserves both files and creates zero mp4s.
+    let (events, events_rx) = Events::channel();
+    let config = Config {
+        output: root.clone(),
+        ..Config::default()
+    };
+    let stopping = AtomicBool::new(true);
+    let cancel = AtomicBool::new(false);
+    recover_abandoned_recordings(&config, &events, &stopping, &cancel);
+    assert!(events_rx.try_recv().is_err());
+    assert!(journal_path.exists());
+    assert!(orphan_partial.exists());
+
+    // When not cancelled, orphaned unlocked .partial.mp4 is swept while corrupt header .rec is removed.
+    stopping.store(false, Relaxed);
+    recover_abandoned_recordings(&config, &events, &stopping, &cancel);
+    assert!(!orphan_partial.exists());
+    assert!(!journal_path.exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn recover_abandoned_recording_cleans_header_missing_video_format() {
+    let root = unique_path(&std::env::temp_dir(), "nexory-recover-novideo-test", "dir");
+    let dir = root.join("clips").join("Unknown");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal_path = dir.join(".nexory-recording-novideo.rec");
+    {
+        let mut file = std::fs::File::create(&journal_path).unwrap();
+        let header = RecordingHeader {
+            start: 0,
+            formats: Vec::new(),
+            audio_names: Vec::new(),
+        };
+        write_journal_header(&mut file, &header).unwrap();
+    }
+    let (events, events_rx) = Events::channel();
+    let config = Config {
+        output: root.clone(),
+        ..Config::default()
+    };
+    let stopping = AtomicBool::new(false);
+    let cancel = AtomicBool::new(false);
+    recover_abandoned_recordings(&config, &events, &stopping, &cancel);
+    for event in events_rx.try_iter() {
+        assert!(
+            !matches!(event, Event::ActionFailed(_)),
+            "Corrupt header missing video format should be cleaned silently"
+        );
+    }
+    assert!(!journal_path.exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn action_failed_issue_classifies_recording_recovery_and_storage() {
+    use crate::diagnostics::Issue;
+    assert!(matches!(
+        crate::service::action_failed_issue("Recording recovery failed: disk error"),
+        Issue::Recording
+    ));
+    assert!(matches!(
+        crate::service::action_failed_issue("Desktop recording: worker terminated"),
+        Issue::Recording
+    ));
+    assert!(matches!(
+        crate::service::action_failed_issue("Recording stopped: write failed"),
+        Issue::Recording
+    ));
+    assert!(matches!(
+        crate::service::action_failed_issue(&format!(
+            "Recording recovery failed: {}",
+            nexory_core::STORAGE_LIMIT_REACHED
+        )),
+        Issue::Storage
+    ));
+    assert!(matches!(
+        crate::service::action_failed_issue("Clip save failed · disk full"),
+        Issue::Save
     ));
 }

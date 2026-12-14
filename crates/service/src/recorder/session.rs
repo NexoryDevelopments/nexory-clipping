@@ -377,6 +377,7 @@ impl<'a> Active<'a> {
         }
         if packet.track == 0
             && packet.key
+            && !packet.data.is_empty()
             && let Manual::AwaitingKeyframe(root) = &self.manual
             && let Err(error) = self.start_manual(root.clone())
         {

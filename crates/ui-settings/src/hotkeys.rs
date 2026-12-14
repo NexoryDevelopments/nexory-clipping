@@ -121,6 +121,7 @@ pub(crate) fn binding_from_keystroke(keystroke: &Keystroke) -> Option<String> {
         "right" => "Right".to_owned(),
         "up" => "Up".to_owned(),
         "down" => "Down".to_owned(),
+        "printscreen" | "prtsc" | "prtscn" | "snapshot" => "PrintScreen".to_owned(),
         key if key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric() => {
             key.to_ascii_uppercase()
         }
@@ -258,7 +259,10 @@ impl SettingsView {
             }
             service.logged(Issue::Hotkeys, || service.set_hotkeys_paused(true))
         });
+        let owner = window.window_handle();
         let countdown = cx.spawn(async move |this, cx| {
+            const POLL_MS: u64 = 25;
+            const TICKS_PER_SECOND: u32 = 40;
             if pause.await.is_err() {
                 let _ = this.update(cx, |this, cx| {
                     this.finish_capture(cx);
@@ -266,8 +270,23 @@ impl SettingsView {
                 });
                 return;
             }
+            let mut print_screen = nexory_core::PrintScreenCapture::start();
             for remaining in (0..CAPTURE_SECONDS).rev() {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
+                for _ in 0..TICKS_PER_SECOND {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(POLL_MS))
+                        .await;
+                    let binding = print_screen.poll();
+                    let active = cx
+                        .update_window(owner, |_, window, _| window.is_window_active())
+                        .unwrap_or(false);
+                    if active && let Some(binding) = binding {
+                        let _ = this.update(cx, |this, cx| {
+                            this.apply_captured_binding(binding, cx);
+                        });
+                        return;
+                    }
+                }
                 let alive = this.update(cx, |this, cx| match this.capture.as_mut() {
                     Some(capture) if remaining > 0 => {
                         capture.remaining = remaining;
@@ -281,7 +300,6 @@ impl SettingsView {
             }
         });
         let view = cx.entity().downgrade();
-        let owner = window.window_handle();
         // Interceptors run before key bindings, so shell shortcuts such as Esc or Ctrl+F are
         // recorded instead of triggering.
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
@@ -306,10 +324,7 @@ impl SettingsView {
     }
 
     fn on_capture_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
-        let Some(slot) = self.capture.as_ref().map(|capture| capture.slot) else {
-            return;
-        };
-        if keystroke.is_modifier_key() {
+        if self.capture.is_none() || keystroke.is_modifier_key() {
             return;
         }
         if keystroke.key == "escape" && !keystroke.modifiers.modified() {
@@ -317,11 +332,22 @@ impl SettingsView {
             return;
         }
         match binding_from_keystroke(keystroke) {
-            None => self.hotkey_error = Some(t(cx, "press_one_shortcut_key")),
-            Some(binding) if conflicts(&self.draft, slot, &binding) => {
-                self.hotkey_error = Some(t(cx, "shortcut_already_assigned"))
+            None => {
+                self.hotkey_error = Some(t(cx, "press_one_shortcut_key"));
+                self.finish_capture(cx);
             }
-            Some(binding) => self.edit(cx, |config| slot.set_binding(config, binding)),
+            Some(binding) => self.apply_captured_binding(binding, cx),
+        }
+    }
+
+    fn apply_captured_binding(&mut self, binding: String, cx: &mut Context<Self>) {
+        let Some(slot) = self.capture.as_ref().map(|capture| capture.slot) else {
+            return;
+        };
+        if conflicts(&self.draft, slot, &binding) {
+            self.hotkey_error = Some(t(cx, "shortcut_already_assigned"));
+        } else {
+            self.edit(cx, |config| slot.set_binding(config, binding));
         }
         self.finish_capture(cx);
     }
@@ -510,6 +536,19 @@ mod tests {
         assert_eq!(
             binding_from_keystroke(&press("7", Modifiers::default())).as_deref(),
             Some("7")
+        );
+        let ctrl_shift = Modifiers {
+            control: true,
+            shift: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(
+            binding_from_keystroke(&press("printscreen", Modifiers::default())).as_deref(),
+            Some("PrintScreen")
+        );
+        assert_eq!(
+            binding_from_keystroke(&press("printscreen", ctrl_shift)).as_deref(),
+            Some("Ctrl+Shift+PrintScreen")
         );
         assert_eq!(binding_from_keystroke(&press("f25", ctrl_alt)), None);
         assert_eq!(binding_from_keystroke(&press("menu", ctrl_alt)), None);

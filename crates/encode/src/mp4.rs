@@ -211,10 +211,9 @@ impl Mp4 {
             replace,
             ..
         } = self;
-        unsafe {
-            writer.Finalize()?;
-        }
+        let finalize = unsafe { writer.Finalize() };
         drop(writer);
+        finalize?;
         rewrite_mp4_moov(&temporary.path)?;
         temporary.preserve |= preserve_finalized;
         let from = HSTRING::from(temporary.path.as_os_str());

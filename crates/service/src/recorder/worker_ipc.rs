@@ -30,6 +30,7 @@ pub(super) struct CaptureWorker {
     pub(super) input: Option<SyncSender<CaptureCommand>>,
     pub(super) writer: Option<JoinHandle<()>>,
     pub(super) pipe_failed: Arc<AtomicBool>,
+    pub(super) pipe_failed_at: Option<Instant>,
     pub(super) output: Option<JoinHandle<()>>,
     pub(super) job: Option<OwnedHandle>,
     pub(super) events: Events,
@@ -73,6 +74,7 @@ impl CaptureWorker {
             input: None,
             writer: None,
             pipe_failed: Arc::new(AtomicBool::new(false)),
+            pipe_failed_at: None,
             output: None,
             job: None,
             events: events.clone(),
@@ -182,13 +184,20 @@ impl CaptureWorker {
             Ok(Some(_)) => true,
             Ok(None) => {
                 if self.closing.is_none() && self.pipe_failed.load(Relaxed) {
-                    let _ = self.events.send(Event::ActionFailed(
-                        "Desktop recording worker closed its command or event pipe".into(),
-                    ));
-                    self.close_input();
+                    let since = *self.pipe_failed_at.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= Duration::from_millis(500) {
+                        let _ = self.events.send(Event::ActionFailed(
+                            "Desktop recording worker closed its command or event pipe".into(),
+                        ));
+                        self.close_input();
+                    }
                 }
-                self.closing
-                    .is_some_and(|closing| closing.elapsed() >= WORKER_GRACE)
+                let grace = if self.pipe_failed_at.is_some() {
+                    WORKER_GRACE
+                } else {
+                    DESKTOP_FINALIZE_GRACE
+                };
+                self.closing.is_some_and(|closing| closing.elapsed() >= grace)
             }
             Err(error) => {
                 let _ = self.events.send(Event::ActionFailed(format!(
@@ -213,7 +222,7 @@ impl CaptureWorker {
                 let message = "The capture worker was terminated after its shutdown deadline. Queued saves may have been cancelled, and an unfinished save may need recovery.";
                 eprintln!("{message}");
                 let _ = self.events.send(if self.desktop {
-                    Event::ActionFailed(message.into())
+                    Event::ActionFailed(format!("Desktop recording: {message}"))
                 } else {
                     Event::CaptureProblem(message.into())
                 });

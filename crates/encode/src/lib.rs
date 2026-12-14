@@ -127,13 +127,13 @@ pub struct Packet {
     pub data: Arc<[u8]>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Format {
     Video(VideoInfo),
     Audio(AudioInfo),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct VideoInfo {
     pub codec: VideoCodec,
     pub width: u32,
@@ -146,7 +146,7 @@ pub struct VideoInfo {
     pub software: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct AudioInfo {
     pub rate: u32,
     pub channels: u32,

@@ -169,6 +169,53 @@ pub(super) fn first_delivery(last: &mut Option<(u32, bool)>, time: u32, from_raw
     !duplicate
 }
 
+/// Tracks Print Screen (`VK_SNAPSHOT`) presses during UI shortcut capture.
+/// Windows does not deliver `WM_KEYDOWN` for `VK_SNAPSHOT`, so key-down interceptors miss it.
+pub struct PrintScreenCapture {
+    held: bool,
+}
+
+impl PrintScreenCapture {
+    pub fn start() -> Self {
+        // SAFETY: Querying async key state has no preconditions.
+        let state = unsafe { GetAsyncKeyState(i32::from(VK_SNAPSHOT.0)) };
+        Self { held: state < 0 }
+    }
+
+    /// Returns a binding like `"PrintScreen"` or `"Ctrl+PrintScreen"` on a fresh press.
+    pub fn poll(&mut self) -> Option<String> {
+        // SAFETY: Querying async key state has no preconditions.
+        let state = unsafe { GetAsyncKeyState(i32::from(VK_SNAPSHOT.0)) };
+        if !print_screen_pressed(&mut self.held, state) {
+            return None;
+        }
+        Some(format_print_screen_binding(current_modifiers()))
+    }
+}
+
+fn print_screen_pressed(held: &mut bool, state: i16) -> bool {
+    let down = state < 0;
+    let pressed = (state & 1) != 0 || (down && !*held);
+    *held = down;
+    pressed
+}
+
+fn format_print_screen_binding(modifiers: HOT_KEY_MODIFIERS) -> String {
+    let mut parts = Vec::with_capacity(5);
+    for (flag, name) in [
+        (MOD_CONTROL, "Ctrl"),
+        (MOD_ALT, "Alt"),
+        (MOD_SHIFT, "Shift"),
+        (MOD_WIN, "Win"),
+    ] {
+        if modifiers.contains(flag) {
+            parts.push(name);
+        }
+    }
+    parts.push("PrintScreen");
+    parts.join("+")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,5 +240,48 @@ mod tests {
         assert!(first_delivery(&mut last, 220, true));
         assert!(first_delivery(&mut last, 240, true));
         assert!(first_delivery(&mut last, 400, false));
+    }
+
+    #[test]
+    fn print_screen_binding_formats_modifiers_in_canonical_order() {
+        assert_eq!(
+            format_print_screen_binding(HOT_KEY_MODIFIERS::default()),
+            "PrintScreen"
+        );
+        assert_eq!(
+            format_print_screen_binding(MOD_CONTROL),
+            "Ctrl+PrintScreen"
+        );
+        assert_eq!(format_print_screen_binding(MOD_ALT), "Alt+PrintScreen");
+        assert_eq!(format_print_screen_binding(MOD_SHIFT), "Shift+PrintScreen");
+        assert_eq!(format_print_screen_binding(MOD_WIN), "Win+PrintScreen");
+        assert_eq!(
+            format_print_screen_binding(MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_WIN),
+            "Ctrl+Alt+Shift+Win+PrintScreen"
+        );
+    }
+
+    #[test]
+    fn print_screen_pressed_tracks_edges_repeats_and_fast_taps() {
+        // Stale held key on start does not trigger on the first poll.
+        let mut held = true;
+        assert!(!print_screen_pressed(&mut held, i16::MIN));
+        assert!(held);
+
+        // Release clears held state without triggering.
+        assert!(!print_screen_pressed(&mut held, 0));
+        assert!(!held);
+
+        // Fresh rising edge triggers once and suppresses held repeats.
+        assert!(print_screen_pressed(&mut held, i16::MIN));
+        assert!(held);
+        assert!(!print_screen_pressed(&mut held, i16::MIN));
+        assert!(held);
+
+        // Release then fast tap (pressed and released between polls: LSB set, MSB clear).
+        assert!(!print_screen_pressed(&mut held, 0));
+        assert!(!held);
+        assert!(print_screen_pressed(&mut held, 1));
+        assert!(!held);
     }
 }

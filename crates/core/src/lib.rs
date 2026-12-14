@@ -8,6 +8,7 @@ pub use library::{
     Entry, FileRevision, Kind, Library, PreviewTarget, STORAGE_LIMIT_REACHED, Saved, StorageLimit,
     media_path, open_library_preview, relative_name, thumbnail,
 };
+pub use raw_hotkeys::PrintScreenCapture;
 pub use shell::{
     Action, Hotkeys, copy_file, copy_image, copy_text, is_current_layout_oem_key, set_startup,
     startup_enabled,

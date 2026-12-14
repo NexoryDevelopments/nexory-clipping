@@ -866,16 +866,9 @@ impl AppService {
                     self.storage_shortfall.store(bytes, Ordering::Release);
                 }
                 Event::ActionFailed(message) => {
+                    let issue = action_failed_issue(&message);
                     let storage = message.contains(nexory_core::STORAGE_LIMIT_REACHED);
-                    if storage {
-                        self.log_issue(Issue::Storage);
-                    } else if message.starts_with("Desktop recording")
-                        || message.starts_with("Recording stopped:")
-                    {
-                        self.log_issue(Issue::Recording);
-                    } else {
-                        self.log_issue(Issue::Save);
-                    }
+                    self.log_issue(issue);
                     self.publish_status(message.clone());
                     if !storage {
                         self.notify_problem("Capture action failed", message);
@@ -921,12 +914,21 @@ impl AppService {
     }
 
     fn index_saved(&self, root: PathBuf, batch: Vec<(Saved, Option<String>, SavedAs)>) {
+        let needs_media = batch.iter().any(|(_, thumbnail, notice)| {
+            thumbnail.is_none()
+                && matches!(notice, SavedAs::Recording | SavedAs::RecoveredRecording)
+        });
+        let media = needs_media
+            .then(MediaFoundation::start)
+            .transpose()
+            .ok()
+            .flatten();
         let (saves, notices): (Vec<_>, Vec<_>) = batch
             .into_iter()
             .map(|(saved, mut thumbnail, notice)| {
                 if thumbnail.is_none()
-                    && matches!(notice, SavedAs::Recording | SavedAs::RecordingPart)
-                    && let Ok(_media) = MediaFoundation::start()
+                    && media.is_some()
+                    && matches!(notice, SavedAs::Recording | SavedAs::RecoveredRecording)
                 {
                     thumbnail = nexory_core::thumbnail(&root, &saved.path, saved.kind).ok();
                 }
@@ -976,19 +978,16 @@ impl AppService {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
-            let recording_part = matches!(notice, SavedAs::RecordingPart);
             if let Some(error) = error {
                 self.log_issue(Issue::Save);
                 eprintln!("Updating library for {file}: {error}");
                 self.publish_status("Saved. Library update failed.".into());
-            } else if !recording_part {
+            } else {
                 self.publish_status("Saved".into());
             }
-            if !recording_part {
-                let preview =
-                    thumbnail.map(|name| root.join(".nexory-cache/thumbnails").join(name));
-                self.notify(notice.title(), file, preview, Some(path));
-            }
+            let preview =
+                thumbnail.map(|name| root.join(".nexory-cache/thumbnails").join(name));
+            self.notify(notice.title(), file, preview, Some(path));
         }
     }
 
@@ -1299,5 +1298,18 @@ fn elevated_phase_after_attempt(declined: bool, game_alive: bool) -> ElevatedPha
         (true, true) => ElevatedPhase::Declined,
         (false, true) => ElevatedPhase::Retry,
         (_, false) => ElevatedPhase::Unavailable,
+    }
+}
+
+pub(crate) fn action_failed_issue(message: &str) -> Issue {
+    if message.contains(nexory_core::STORAGE_LIMIT_REACHED) {
+        Issue::Storage
+    } else if message.starts_with("Desktop recording")
+        || message.starts_with("Recording stopped:")
+        || message.starts_with("Recording recovery failed:")
+    {
+        Issue::Recording
+    } else {
+        Issue::Save
     }
 }
